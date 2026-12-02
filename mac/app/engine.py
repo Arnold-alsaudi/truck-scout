@@ -9,6 +9,7 @@ from collections import deque
 
 import osapi as macos
 import net
+import reader
 import vision
 
 CONFIG_DIR = (os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "Saad Shard Sniper")
@@ -226,13 +227,53 @@ class Engine:
                 last = getattr(self, "_last_code", "")
                 skip_ai = (not self._pending and not getattr(self, "_need_close", False)
                            and getattr(self, "_refresh_xy", None) is not None
-                           and any(k in last for k in ("Refresh dice (code)", "close Share popup (code)",
-                                                        "waiting for trucks after Refresh (code)", "Refresh cooldown (code)")))
+                           and (any(k in last for k in ("Refresh dice (code)", "close Share popup (code)",
+                                                         "waiting for trucks after Refresh (code)", "Refresh cooldown (code)"))
+                                # on the road (yellow trucks seen, no card open): the code knows what to do
+                                or (self._yellow and "yellow truck" not in last
+                                    and not vision.share_button(shot))))
                 quick = None
+                hold = False
+                self._big = big
                 p = self._pending
-                if not skip_ai and p and p.get("share_tries") == 1 and self._provider() == "claude":
-                    # Share was pressed: read ONLY the popup (small crop, one-line question) - about a second,
-                    # instead of the whole screen with the long instructions (5-8 s)
+                local_popup = False
+                if not skip_ai and p and p.get("share_tries") == 1:
+                    # Share was pressed: read the popup's coordinates and its X straight from the screen (OCR,
+                    # ~70 ms, no AI). If the popup isn't readable yet, wait a beat; only then ask the AI.
+                    try:
+                        pop = reader.read_popup(big)
+                    except Exception:
+                        pop = None
+                    if pop:
+                        quick = {"screen": "Share popup (local read)", "trucks": [], "map_coords": pop["coords"],
+                                 "popup_close_xy": pop.get("close_xy") or [], "action": {"type": "wait"}}
+                        local_popup = True
+                    else:
+                        p["local_misses"] = p.get("local_misses", 0) + 1
+                        if p["local_misses"] <= 2:
+                            quick = {"screen": "waiting for Share popup (local)", "trucks": [],
+                                     "action": {"type": "none"}}
+                            local_popup = True
+                if not skip_ai and not quick and not p and "yellow truck" in last:
+                    # a yellow truck was just opened: read its card locally (server, player, S fragments)
+                    try:
+                        card = reader.read_card(big)
+                    except Exception:
+                        card = None
+                    if card:
+                        self._card_misses = 0
+                        quick = {"screen": "truck card (local read)", "trucks": [card], "map_coords": "",
+                                 "refresh_xy": [], "share_xy": [], "popup_close_xy": [], "action": {"type": "none"}}
+                    else:
+                        self._card_misses = getattr(self, "_card_misses", 0) + 1
+                        if self._card_misses <= 1:       # card still opening: look again in a moment
+                            quick = {"screen": "waiting for truck card (local)", "trucks": [],
+                                     "action": {"type": "none"}}
+                            hold = True
+                        else:
+                            self._card_misses = 0         # can't read it locally: the AI reads this card
+                if not skip_ai and not quick and p and p.get("share_tries") == 1 and self._provider() == "claude":
+                    # local read failed: read ONLY the popup with the AI (small crop, one-line question)
                     try:
                         q = net.read_share_popup(self.cfg["claude_key"],
                                                  str(self.cfg.get("claude_model") or net.CLAUDE_MODEL).strip(),
@@ -266,6 +307,8 @@ class Engine:
                     self._refresh_xy = (float(rxy[0]), float(rxy[1]))
                 act = self._drive_trucks(ans.get("action") or {}, ans)
                 act = self._truck_icon(act, ans, screen)
+                if hold:   # keep "yellow truck" in the last action so the next step reads the card again
+                    act = {"type": "none", "target": "waiting for yellow truck card (code)"}
                 done = self._act(act, win)
                 self._last_code = str(act.get("target", "")) if "(code)" in str(act.get("target", "")) else ""
                 self._note_opened(act)
@@ -640,7 +683,7 @@ class Engine:
                 continue
             truck = {"key": key, "server": server, "player": player, "frags": frags,
                      "arrival": str(t.get("arrival") or ""), "rewards": str(t.get("rewards") or ""),
-                     "photo": macos.capture_full_jpeg(win["id"]), "steps": 0}
+                     "photo": getattr(self, "_big", None) or macos.capture_full_jpeg(win["id"]), "steps": 0}
             coords = _clean_coords(t.get("coords"))
             if coords or watch:
                 self._send(truck, coords)  # watch mode: no clicking to fetch coordinates
