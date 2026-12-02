@@ -4,6 +4,7 @@ pyobjc-framework-Cocoa
 pyobjc-framework-Quartz
 pyobjc-framework-ApplicationServices
 pyobjc-framework-WebKit
+pyobjc-framework-Vision
 certifi
 anthropic>=2.0
 pillow
