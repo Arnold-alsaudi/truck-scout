@@ -263,6 +263,8 @@ def main():
         print("windows:", len(macos.list_windows()))
         print("screen:", macos.has_screen_recording(), "ax:", macos.has_accessibility())
         print("license:", net.fetch_license(CLIENT_ID))
+        import ocr
+        print("ocr:", ocr.available())
         print("selftest ok")
         return
     if macos.PLATFORM == "mac" and self_update.frozen():
